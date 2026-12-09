@@ -18,6 +18,7 @@ class DoctorPatientApp {
         this.selectedDoctor = null;
         this.selectedPatient = null;
         this.searchTimeout = null;
+        this.providerLabel = 'Doctor'; // updated by _loadParamsFromURL from URL ?role= param
         
         // Conversation storage
         this.conversationData = {
@@ -35,6 +36,7 @@ class DoctorPatientApp {
         this.initializeElements();
         this.attachEventListeners();
         this.checkServerHealth();
+        this._loadParamsFromURL();
     }
     
     /**
@@ -193,6 +195,145 @@ class DoctorPatientApp {
         });
     }
     
+    /**
+     * Pre-populate doctor and patient from PCES RAG App URL query parameters.
+     * When PCES opens this app with ?doctor=<name>&patient=<name>&patient_id=<id>&role=<lbl>,
+     * skip the manual selection modal and auto-confirm participants.
+     */
+    _loadParamsFromURL() {
+        const params = new URLSearchParams(window.location.search);
+        const doctorName  = params.get('doctor')     || '';
+        const patientName = params.get('patient')    || '';
+        const patientId   = params.get('patient_id') || '';
+        const doctorId    = params.get('doctor_id')  || '';
+        const roleParam   = params.get('role')       || 'Doctor';
+
+        // Store provider label and apply UI labels/editability
+        this.providerLabel = roleParam;
+        this._applyRoleLabels(roleParam);
+        this._applyRoleEditability(roleParam);
+
+        if (!doctorName || !patientName) return; // nothing to pre-fill
+
+        this.selectedDoctor = {
+            first_name: doctorName.split(' ')[0] || doctorName,
+            last_name:  doctorName.split(' ').slice(1).join(' ') || '',
+            full_name:  doctorName
+        };
+        this.selectedPatient = {
+            patient_id: patientId || null,
+            first_name: patientName.split(' ')[0] || patientName,
+            last_name:  patientName.split(' ').slice(1).join(' ') || '',
+            full_name:  patientName
+        };
+
+        // Update header display
+        this.currentDoctorName.textContent  = doctorName;
+        this.currentPatientName.textContent = patientName;
+        if (this.participantInfo) this.participantInfo.style.display = 'flex';
+
+        // Enable start button and update selection button label
+        this.startBtn.disabled = false;
+        this.selectParticipantsBtn.textContent = '👥 Change Participants';
+
+        // Show a banner so user knows context was passed from PCES
+        this._showPCESBanner(doctorName, patientName);
+
+        console.log(`✓ [PCES] Pre-filled — ${roleParam}: ${doctorName}  Patient: ${patientName} (ID: ${patientId || 'n/a'})`);
+    }
+
+    /**
+     * Apply role-aware labels throughout the UI (Doctor ↔ Nurse ↔ Admin Staff).
+     * Uses direct DOM assignment (not text replacement) so it is idempotent.
+     */
+    _applyRoleLabels(lbl) {
+        const safe = lbl || 'Doctor';
+        const lblLower = safe.toLowerCase();
+
+        // Page title and main h1
+        document.title = `${safe}-Patient Interactive Conversation`;
+        const mainH1 = document.getElementById('app-main-h1');
+        if (mainH1) mainH1.textContent = `🎤 ${safe}-Patient Interactive Conversation`;
+
+        // Doctor Language label
+        const langLabel = document.getElementById('doctor-lang-label');
+        if (langLabel) langLabel.textContent = `🏥 ${safe} Language:`;
+
+        // Box #2 header
+        const boxHeader = document.getElementById('box-doctor-header');
+        if (boxHeader) boxHeader.textContent = `🟩 Box #2: ${safe}'s View`;
+
+        // Summary modal h1
+        const modalH1 = document.getElementById('summary-modal-h1');
+        if (modalH1) modalH1.textContent = `${safe}-Patient Conversation Segments`;
+
+        // "Doctor:" prefix span in participant section
+        const provLabel = document.getElementById('summary-provider-label');
+        if (provLabel) provLabel.textContent = safe;
+
+        // "Search Doctor:" label in participant modal
+        const searchLabel = document.getElementById('doctor-search-label');
+        if (searchLabel) searchLabel.textContent = `👨‍⚕️ Search ${safe}:`;
+
+        // All edit-prompt divs — replace any role word
+        document.querySelectorAll('.pces-edit-prompt').forEach(el => {
+            el.textContent = el.textContent.replace(/\b(Doctor|Nurse|Admin Staff)\b/g, safe);
+        });
+
+        console.log(`[PCES][RoleLabel] provider label → ${safe}`);
+    }
+
+    /**
+     * Make transcript/summary/conclusion editors readonly for non-Doctor roles.
+     */
+    _applyRoleEditability(lbl) {
+        const editable = !lbl || lbl === 'Doctor';
+        const ids = ['transcript-editor', 'summary-editor', 'conclusion-editor'];
+        ids.forEach(id => {
+            const ta = document.getElementById(id);
+            if (!ta) return;
+            if (editable) {
+                ta.removeAttribute('readonly');
+                ta.classList.remove('pces-readonly');
+            } else {
+                ta.setAttribute('readonly', 'readonly');
+                ta.classList.add('pces-readonly');
+            }
+        });
+        // Update "(Editable)" labels to "(Read-only)" for non-doctors
+        document.querySelectorAll('label[for="transcript-editor"], label[for="summary-editor"], label[for="conclusion-editor"]').forEach(lbl => {
+            if (editable) {
+                lbl.textContent = lbl.textContent.replace('(Read-only)', '(Editable)');
+            } else {
+                lbl.textContent = lbl.textContent.replace('(Editable)', '(Read-only)');
+            }
+        });
+        console.log(`[PCES][Editability] editors → ${editable ? 'editable' : 'read-only'}`);
+    }
+
+    /**
+     * Show a brief auto-dismissing banner when context is passed from PCES.
+     */
+    _showPCESBanner(doctorName, patientName) {
+        const existing = document.getElementById('pces-context-banner');
+        if (existing) existing.remove();
+
+        const banner = document.createElement('div');
+        banner.id = 'pces-context-banner';
+        banner.style.cssText = [
+            'position:fixed', 'top:16px', 'left:50%', 'transform:translateX(-50%)',
+            'background:#2563eb', 'color:#fff', 'padding:10px 22px',
+            'border-radius:8px', 'font-size:14px', 'font-weight:600',
+            'box-shadow:0 4px 12px rgba(0,0,0,0.25)', 'z-index:9999',
+            'transition:opacity 0.5s'
+        ].join(';');
+        banner.textContent = `✅ PCES context loaded — Dr. ${doctorName} / ${patientName}`;
+        document.body.appendChild(banner);
+
+        setTimeout(() => { banner.style.opacity = '0'; }, 3500);
+        setTimeout(() => { banner.remove(); }, 4100);
+    }
+
     /**
      * Get human-readable language name
      */
@@ -1035,7 +1176,8 @@ class DoctorPatientApp {
                 doctor_lang: this.doctorLang,
                 patient_lang: this.patientLang,
                 duration: this.conversationDuration,
-                session_date: new Date().toISOString()
+                session_date: new Date().toISOString(),
+                provider_label: this.providerLabel || "Doctor"
             };
             
             console.log("📤 Sending to backend for processing...", conversationPayload);
@@ -1203,7 +1345,8 @@ class DoctorPatientApp {
                 session_date: new Date().toISOString(),
                 duration: this.conversationDuration,
                 language: this.postRecordingData?.language || this.patientLang,
-                translated: this.postRecordingData?.translated || false
+                translated: this.postRecordingData?.translated || false,
+                provider_label: this.providerLabel || "Doctor"
             };
             
             // Prepare payload based on PDF type
@@ -1240,9 +1383,18 @@ class DoctorPatientApp {
                 throw new Error(data.error || "PDF generation failed");
             }
             
-            // Show success with Azure URL
-            this.pdfStatus.textContent = `✅ PDF uploaded to Azure: ${data.blob_url}`;
+            // Show success with URL (Azure blob or local fallback)
+            const pdfUrl = data.pdf_url || data.blob_url;
+            const isAzure = data.azure_available !== false && data.blob_url;
+            this.pdfStatus.textContent = isAzure
+                ? `✅ PDF uploaded to Azure: ${pdfUrl}`
+                : `✅ PDF ready — ${data.message || "downloading locally"}`;
             this.pdfStatus.className = "pdf-status success";
+
+            // Open/download the PDF
+            if (pdfUrl) {
+                window.open(pdfUrl, "_blank");
+            }
             
             // Re-enable button after delay
             setTimeout(() => {
@@ -1250,7 +1402,7 @@ class DoctorPatientApp {
                 this.pdfStatus.textContent = "";
             }, 5000);
             
-            console.log(`✅ ${pdfType} PDF generated:`, data.blob_url);
+            console.log(`✅ ${pdfType} PDF generated:`, data.pdf_url || data.blob_url);
             
         } catch (error) {
             console.error(`❌ PDF generation error (${pdfType}):`, error);
@@ -1731,7 +1883,8 @@ class DoctorPatientApp {
                 doctor_lang: this.doctorLang,
                 patient_lang: this.patientLang,
                 duration: this.conversationDuration,
-                session_date: new Date().toISOString()
+                session_date: new Date().toISOString(),
+                provider_label: this.providerLabel || "Doctor"
             };
             
             console.log("📤 Generating medical summary...", payload);
@@ -1824,16 +1977,17 @@ class DoctorPatientApp {
                 throw new Error(data.error || "PDF generation failed");
             }
             
-            // Download the PDF
-            const pdfBlob = await fetch(data.local_path).then(r => r.blob());
-            const url = window.URL.createObjectURL(pdfBlob);
-            const a = document.createElement("a");
-            a.href = url;
-            a.download = `CONVERSATION-${this.selectedDoctor?.full_name || "DOCTOR"}-${Date.now()}.pdf`;
-            document.body.appendChild(a);
-            a.click();
-            window.URL.revokeObjectURL(url);
-            document.body.removeChild(a);
+            // Use pdf_url (works for both Azure blob URL and local fallback token URL)
+            const downloadUrl = data.pdf_url || data.blob_url || data.local_path;
+            if (downloadUrl) {
+                const a = document.createElement("a");
+                a.href = downloadUrl;
+                a.download = data.filename || `CONVERSATION-${Date.now()}.pdf`;
+                a.target = "_blank";
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+            }
             
             console.log("✅ PDF saved and downloaded");
             
